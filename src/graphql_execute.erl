@@ -124,14 +124,22 @@ execute_request(InitialCtx, #document { definitions = Operations }) ->
     end.
 
 complete_top_level(undefined, Errs) when is_list(Errs) ->
-    #{ errors => Errs };
+    AdditionalErrs = collect_additional_errors(),
+    AllErrors = Errs ++ AdditionalErrs,
+    #{ errors => AllErrors };
 complete_top_level(Res, []) ->
     Aux = collect_auxiliary_data(),
-    Result = #{ data => Res },
+    AdditionalErrs = collect_additional_errors(),
+    Result = case AdditionalErrs of
+        [] -> #{ data => Res };
+        _ -> #{ data => Res, errors => AdditionalErrs }
+    end,
     decorate_top_level(Result, aux, Aux);
 complete_top_level(Res, Errs) ->
     Aux = collect_auxiliary_data(),
-    Result = #{ data => Res, errors => Errs },
+    AdditionalErrs = collect_additional_errors(),
+    AllErrors = Errs ++ AdditionalErrs,
+    Result = #{ data => Res, errors => AllErrors },
     decorate_top_level(Result, aux, Aux).
 
 decorate_top_level(Map, _, []) -> Map; % noop
@@ -142,6 +150,14 @@ collect_auxiliary_data() ->
     receive
         {'$auxiliary_data', AuxiliaryDataList} ->
             AuxiliaryDataList ++ collect_auxiliary_data()
+    after 0 ->
+        []
+    end.
+
+collect_additional_errors() ->
+    receive
+        {'$additional_error', Error} ->
+            [Error | collect_additional_errors()]
     after 0 ->
         []
     end.
@@ -654,6 +670,13 @@ handle_resolver_result({ok, Result}) ->
     {ok, Result};
 handle_resolver_result({ok, Result, AuxiliaryDataList}) when is_list(AuxiliaryDataList) ->
     self() ! {'$auxiliary_data', AuxiliaryDataList},
+    {ok, Result};
+handle_resolver_result({ok, Result, AuxiliaryDataList, ErrorList}) when is_list(AuxiliaryDataList), is_list(ErrorList) ->
+    self() ! {'$auxiliary_data', AuxiliaryDataList},
+    lists:foreach(fun(Err) -> self() ! {'$additional_error', Err} end, ErrorList),
+    {ok, Result};
+handle_resolver_result({ok_with_errors, Result, ErrorList}) when is_list(ErrorList) ->
+    lists:foreach(fun(Err) -> self() ! {'$additional_error', Err} end, ErrorList),
     {ok, Result};
 handle_resolver_result({defer, Token}) ->
     {defer, Token, undefined};
